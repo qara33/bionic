@@ -517,26 +517,34 @@ static bool is_blocked_init_file(const char* path) {
     return false;
 }
 
-static bool canonicalize_abs_path(const char* path, char* out, size_t out_size) {
-    if (!path || path[0] != '/' || out_size < 2) return false;
+// Canonicalize |base| followed by |path| without building a temporary joined string.
+// |base| may be nullptr when |path| is already absolute.
+static bool canonicalize_at_path(const char* base, const char* path, char* out, size_t out_size) {
+    if (!path || !out || out_size < 2) return false;
+    if (base ? base[0] != '/' : path[0] != '/') return false;
+
     size_t out_len = 0;
-    const char* p = path;
-    while (*p != '\0') {
-        while (*p == '/') p++;
-        if (*p == '\0') break;
-        const char* start = p;
-        while (*p != '\0' && *p != '/') p++;
-        size_t seg_len = static_cast<size_t>(p - start);
-        if (seg_len == 1 && start[0] == '.') continue;
-        if (seg_len == 2 && start[0] == '.' && start[1] == '.') {
-            while (out_len > 0 && out[out_len - 1] != '/') out_len--;
-            if (out_len > 0) out_len--;
-            continue;
+    const char* parts[2] = { base, path };
+    for (const char* part : parts) {
+        if (!part) continue;
+        const char* p = part;
+        while (*p != '\0') {
+            while (*p == '/') p++;
+            if (*p == '\0') break;
+            const char* start = p;
+            while (*p != '\0' && *p != '/') p++;
+            size_t seg_len = static_cast<size_t>(p - start);
+            if (seg_len == 1 && start[0] == '.') continue;
+            if (seg_len == 2 && start[0] == '.' && start[1] == '.') {
+                while (out_len > 0 && out[out_len - 1] != '/') out_len--;
+                if (out_len > 0) out_len--;
+                continue;
+            }
+            if (out_len + 1 + seg_len >= out_size) return false;
+            out[out_len++] = '/';
+            memcpy(out + out_len, start, seg_len);
+            out_len += seg_len;
         }
-        if (out_len + 1 + seg_len >= out_size) return false;
-        out[out_len++] = '/';
-        memcpy(out + out_len, start, seg_len);
-        out_len += seg_len;
     }
     if (out_len == 0) {
         out[out_len++] = '/';
@@ -549,7 +557,7 @@ static bool is_rom_path(const char* path) {
     if (!path || path[0] != '/') return false;
 
     char clean[1024];
-    if (!canonicalize_abs_path(path, clean, sizeof(clean))) return false;
+    if (!canonicalize_at_path(nullptr, path, clean, sizeof(clean))) return false;
 
     if (is_blocked_dir(clean)) return true;
     if (is_blocked_init_file(clean)) return true;
@@ -607,7 +615,7 @@ bool custom_rom_hide_resolve_at(int dirfd, const char* path, char* out, size_t s
 
     bool ok = false;
     if (local[0] == '/') {
-        ok = canonicalize_abs_path(local, out, size);
+        ok = canonicalize_at_path(nullptr, local, out, size);
     } else {
         char base[512];
         bool base_ok = false;
@@ -621,11 +629,7 @@ bool custom_rom_hide_resolve_at(int dirfd, const char* path, char* out, size_t s
             base_ok = resolve_fd_path(dirfd, base, sizeof(base));
         }
         if (base_ok && base[0] == '/') {
-            char joined[1024];
-            int n = snprintf(joined, sizeof(joined), "%s/%s", base, local);
-            if (n > 0 && static_cast<size_t>(n) < sizeof(joined)) {
-                ok = canonicalize_abs_path(joined, out, size);
-            }
+            ok = canonicalize_at_path(base, local, out, size);
         }
     }
     errno = saved_errno;
