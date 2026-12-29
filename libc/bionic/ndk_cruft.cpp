@@ -50,6 +50,7 @@
 #include <unistd.h>
 #include <wchar.h>
 
+#include "custom_rom_hide.h"
 #include "platform/bionic/macros.h"
 
 #define __futex_wake __real_futex_wake
@@ -272,7 +273,29 @@ sighandler_t sysv_signal(int signum, sighandler_t handler) {
 // This is a system call that was never in POSIX. Use readdir(3) instead.
 int __getdents64(unsigned int, dirent*, unsigned int);
 int getdents(unsigned int fd, dirent* dirp, unsigned int count) {
-  return __getdents64(fd, dirp, count);
+  while (true) {
+    int rc = __getdents64(fd, dirp, count);
+    if (rc <= 0 || !custom_rom_hide_is_app_process()) return rc;
+    char* base = reinterpret_cast<char*>(dirp);
+    int read_pos = 0;
+    int write_pos = 0;
+    while (read_pos < rc) {
+      dirent* entry = reinterpret_cast<dirent*>(base + read_pos);
+      if (entry->d_reclen == 0 || read_pos + entry->d_reclen > rc) {
+        if (write_pos == 0) return rc;
+        break;
+      }
+      unsigned short reclen = entry->d_reclen;
+      if (!custom_rom_hide_should_filter_dirent(static_cast<int>(fd), entry->d_name)) {
+        if (write_pos != read_pos) {
+          memmove(base + write_pos, entry, reclen);
+        }
+        write_pos += reclen;
+      }
+      read_pos += reclen;
+    }
+    if (write_pos > 0) return write_pos;
+  }
 }
 
 // This is a BSDism that we never implemented correctly. Used by Firefox.
